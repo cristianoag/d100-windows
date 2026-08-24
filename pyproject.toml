@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "d100-windows"
+version = "1.0.0"
+description = "Windows virtual printer backend for D100 Bluetooth thermal printers"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "pyserial>=3.5",
+    "Pillow>=10.0",
+]
+
+[project.optional-dependencies]
+pdf = ["pypdfium2>=4.0"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+d100 = "d100.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

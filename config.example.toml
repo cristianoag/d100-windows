@@ -1,0 +1,100 @@
+# D100 backend configuration.
+#
+# Copy this file to %APPDATA%\d100-windows\config.toml and edit it, or pass it
+# with:  d100 --config path\to\config.toml <command>
+#
+# Every value below is optional; the defaults shown are the built-in ones.
+# Environment variables (D100_PORT, D100_WIDTH_PX, D100_BLACKENING, ...)
+# override the file, and command line options override everything.
+
+[printer]
+# Outgoing Bluetooth SPP COM port created by Windows when the D100 is paired.
+# "auto" picks the first Bluetooth serial port. Run `d100 ports` to see them.
+port = "auto"
+baud = 115200
+
+# Printable width in dots and head resolution. 864 dots at 200 dpi = 109.7 mm.
+# Must be a multiple of 8.
+width_px = 864
+dpi = 200
+
+# The printer has a small receive buffer, so data is written in paced bursts.
+chunk_size = 180
+chunk_delay_ms = 4
+write_timeout_s = 10.0
+
+# RFCOMM takes a moment to settle after the COM port opens. Writing immediately
+# can lose the first bytes of a job, which silently drops the darkness and
+# energy commands and produces blank paper. Raise this if that happens.
+connect_delay_ms = 300
+
+# Honour the printer's 0xAE buffer-full / buffer-drained notifications.
+flow_control = true
+flow_timeout_s = 30.0
+
+[image]
+# floyd    - Floyd-Steinberg dithering, best for photos and shaded artwork
+# threshold- hard black/white cut at `threshold`, best for text and barcodes
+# none     - Pillow's plain conversion
+dither = "floyd"
+threshold = 128
+invert = false
+
+# Clockwise rotation applied before scaling: 0, 90, 180 or 270.
+rotate = 0
+
+# Crop white borders so a Letter/A4 page does not waste half the label.
+trim_margins = true
+trim_tolerance = 250
+
+# Horizontal placement when the page is narrower than width_px.
+align = "center"
+
+# Safety limit and blank rows inserted between the pages of one job.
+max_height_px = 20000
+page_gap_dots = 0
+
+[protocol]
+# Head darkness, 1 (lightest) to 5 (darkest).
+blackening = 3
+
+# Burn energy, 0-65535. 5000 is the factory value for images, 8000 for text.
+energy = 5000
+
+# Motor speed and the trailing feed sent at the end of a job.
+speed = 10
+feed_padding = 12
+post_print_feed_count = 2
+
+# Tell the printer it is receiving text rather than an image.
+text_mode = false
+
+# "rle" uses the compressed 0xBF line command and falls back to raw 0xA2 when
+# compression does not help. "raw" always sends uncompressed lines.
+# Some units do not implement 0xBF at all: if the paper does not even move with
+# "rle" but does with "raw", set this to "raw".
+encoding = "rle"
+
+# Bit order inside a raw line packet. The D100 expects LSB first.
+lsb_first = true
+
+# Set to true if the print head burns where the bit is 0 instead of 1. Find out
+# with:  d100 probe --polarity --encoding raw
+invert_bits = false
+
+# Packet prefix, as hex. "5178" is standard; a few units use "125178".
+# Only relevant if `d100 identify` says your printer speaks this dialect at all.
+packet_prefix = "5178"
+
+# Re-send the speed command every N rows to keep the motor paced.
+speed_refresh_rows = 200
+
+[server]
+host = "127.0.0.1"
+port = 9100
+max_job_bytes = 268435456
+idle_timeout_s = 60.0
+
+# Set to a directory to keep a copy of every raw spool file for debugging.
+# spool_dir = "C:\\Users\\me\\d100-spool"
+spool_dir = ""
