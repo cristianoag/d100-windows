@@ -44,8 +44,22 @@ class EscPosSettings:
     heating_interval: int = 2     # cooling gap, units of 10 us
     line_spacing: int = -1        # ESC 3 n, -1 leaves the printer default
     feed_lines: int = 4           # ESC d n at the end of a job
+    form_feed: str = "none"       # top-of-form command, see FORM_FEEDS
+    form_feed_at: str = "end"     # "end" after printing, "start" before it
+    form_feed_skip_first: bool = False   # trust the paper position on the first job
     lsb_first: bool = False       # ESC/POS graphics are MSB first
     invert_bits: bool = False     # set when the head burns on 0 rather than 1
+
+
+# On die-cut media the printer must advance to the next label's leading edge
+# after each job, otherwise the next one starts wherever this one stopped and
+# drifts across the gap. Which command does that is firmware specific.
+FORM_FEEDS = {
+    "none": b"",
+    "ff": b"\x0c",              # FF - feed to the next gap or black mark
+    "gs_ff": b"\x1d\x0c",       # GS FF - print and feed to the mark
+    "esc_ff": b"\x1b\x0c",      # ESC FF - print and return to standard mode
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -158,9 +172,22 @@ def encode_bitimage(rows: Iterable[bytes], width: int, cfg: EscPosSettings) -> I
 # Job assembly
 # --------------------------------------------------------------------------- #
 
-def job_prologue(cfg: EscPosSettings) -> Iterator[bytes]:
-    if cfg.init:
+def form_feed_cmd(cfg: EscPosSettings) -> bytes:
+    command = FORM_FEEDS.get(cfg.form_feed)
+    if command is None:
+        raise ValueError(f"unknown ESC/POS form feed: {cfg.form_feed}")
+    return command
+
+
+def job_prologue(cfg: EscPosSettings, position: bool = True, initialize: bool = True) -> Iterator[bytes]:
+    # ESC @ makes some label firmware re-calibrate, which ejects a label, so it
+    # is sent once per job rather than once per page.
+    if cfg.init and initialize:
         yield init_cmd()
+    if position and cfg.form_feed_at == "start":
+        command = form_feed_cmd(cfg)
+        if command:
+            yield command
     if cfg.set_heating:
         yield heating_cmd(cfg.heating_dots, cfg.heating_time, cfg.heating_interval)
     if cfg.density >= 0:
@@ -171,11 +198,19 @@ def job_prologue(cfg: EscPosSettings) -> Iterator[bytes]:
         yield line_spacing_cmd(cfg.line_spacing)
 
 
-def job_epilogue(cfg: EscPosSettings) -> Iterator[bytes]:
+def job_epilogue(cfg: EscPosSettings, position: bool = True) -> Iterator[bytes]:
     if cfg.mode == "bitimage":
         yield default_line_spacing_cmd()
     if cfg.feed_lines:
         yield feed_lines_cmd(cfg.feed_lines)
+    command = form_feed_cmd(cfg)
+    if command and position and cfg.form_feed_at == "end":
+        yield command
+
+
+def uses_labels(cfg: EscPosSettings) -> bool:
+    """True when the printer repositions per label, so each page is its own job."""
+    return cfg.form_feed != "none"
 
 
 def encode_rows(rows: Iterable[bytes], width: int, cfg: EscPosSettings) -> Iterator[bytes]:

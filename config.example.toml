@@ -1,11 +1,19 @@
 # D100 backend configuration.
 #
-# Copy this file to %APPDATA%\d100-windows\config.toml and edit it, or pass it
-# with:  d100 --config path\to\config.toml <command>
+# Copy this file to the per-user config location and edit it:
+#
+#   $dir = "$env:APPDATA\d100-windows"
+#   New-Item -ItemType Directory -Force -Path $dir | Out-Null
+#   Copy-Item .\config.example.toml "$dir\config.toml"
+#   notepad "$dir\config.toml"
+#
+# PowerShell does not expand %APPDATA%; use $env:APPDATA instead.
+# Or pass a path directly:  d100 --config path\to\config.toml <command>
 #
 # Every value below is optional; the defaults shown are the built-in ones.
 # Environment variables (D100_PORT, D100_WIDTH_PX, D100_DIALECT, ...) override
 # the file, and command line options override everything.
+# Check what is actually in effect with:  d100 config
 
 [printer]
 # Outgoing Bluetooth SPP COM port created by Windows when the D100 is paired.
@@ -54,12 +62,34 @@ rotate = 0
 trim_margins = true
 trim_tolerance = 250
 
-# Horizontal placement when the page is narrower than width_px.
+# How the page is scaled onto the paper.
+#   width   - scale to fill the full roll width; the height follows the aspect
+#   contain - scale the whole page into width_px x page_height_px without
+#             cropping or distorting. Leaves a white strip when the page and
+#             the label have different aspect ratios.
+#   cover   - scale until the page fills the label and crop the overflow. An A4
+#             page then fills a 100x150 label edge to edge.
+#   fill    - stretch to exactly width_px x page_height_px, distorting.
+# Anything other than "width" needs page_height_px to be set.
+fit = "width"
+
+# Horizontal and vertical placement of the page on the label.
 align = "center"
+valign = "top"
+
+# Shift the content down (positive) or up (negative) within the label, in dots.
+# Thermal printers usually start burning a fraction of a millimetre below the
+# label's top edge; a small negative value cancels that out.
+# 203 dpi = 8 dots per mm.
+top_offset_dots = 0
 
 # Force every page to exactly this many dot rows, padding with white or
-# cropping. Use it for die-cut labels so the label pitch never drifts.
-# 0 follows the document. Run `d100 media 100x150` to work out the value.
+# cropping. Required by fit = "contain" and what keeps die-cut labels in
+# register. 0 follows the document.
+#
+# Set this a little SHORTER than the label: the printable area does not reach
+# the die cut, and a page that overruns makes the printer feed onto the next
+# label, using two per print. Run `d100 calibrate` to measure it.
 page_height_px = 0
 
 # Safety limit and blank rows inserted between the pages of one job.
@@ -78,7 +108,9 @@ mode = "raster"
 # small buffer; larger bands are slightly faster.
 band_rows = 128
 
-# Send ESC @ (reset) before each job.
+# Send ESC @ (reset) at the start of a job. It is never sent per page, because
+# some label firmware treats it as a re-calibration and ejects a label.
+# Set to false if blank labels still appear between prints.
 init = true
 
 # DC2 # n print density. -1 leaves the printer's own setting alone.
@@ -99,6 +131,29 @@ line_spacing = -1
 
 # ESC d n feed at the end of a job.
 feed_lines = 4
+
+# Top-of-form command sent after each job. On die-cut labels the printer must
+# advance to the next label's leading edge, otherwise the next job starts where
+# this one stopped and drifts across the gap, using two labels per print.
+# Which command works is firmware specific:
+#   none   - no positioning (correct for continuous roll)
+#   ff     - 0x0C,      feed to the next gap or black mark
+#   gs_ff  - 0x1D 0x0C, print and feed to the mark
+#   esc_ff - 0x1B 0x0C, print and return to standard mode
+# Find yours with:  d100 probe --formfeed
+form_feed = "none"
+
+# When to run it. "end" positions after printing, which leaves the printed label
+# clear of the head but feeds a whole label out first. "start" positions just
+# before printing instead, so the paper stops where the print ended and no blank
+# label is ejected between prints.
+form_feed_at = "end"
+
+# With form_feed_at = "start", the first job after `d100 serve` starts searches
+# for the next gap from an unknown paper position and ejects a label or two.
+# Set this to skip that search on the first job only, assuming the roll is
+# already sitting at a label edge.
+form_feed_skip_first = false
 
 # ESC/POS graphics are MSB first; leave this alone unless output is scrambled.
 lsb_first = false
@@ -149,6 +204,10 @@ host = "127.0.0.1"
 port = 9100
 max_job_bytes = 268435456
 idle_timeout_s = 60.0
+
+# Where `d100 serve` mirrors its log. Empty uses
+# %LOCALAPPDATA%\d100-windows\d100.log, rotated at 1 MB, 3 backups.
+log_file = ""
 
 # Set to a directory to keep a copy of every raw spool file for debugging.
 # spool_dir = "C:\\Users\\me\\d100-spool"

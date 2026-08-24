@@ -39,6 +39,12 @@ def rasterize(pages: Iterable[Image.Image], config: Config) -> Iterator[Raster]:
         yield image_to_raster(page, width, config.image)
 
 
+def _count(stats: dict[str, int], index: int, raster: Raster) -> None:
+    stats["rows"] += raster.height
+    stats["pages"] += 1
+    log.info("page %d: %d x %d dots", index + 1, raster.width, raster.height)
+
+
 def _all_rows(rasters: Iterable[Raster], config: Config, stats: dict[str, int]) -> Iterator[bytes]:
     """Concatenate every page's rows, inserting the configured inter-page gap."""
     width = config.printer.width_px
@@ -48,9 +54,7 @@ def _all_rows(rasters: Iterable[Raster], config: Config, stats: dict[str, int]) 
             yield from blank_rows(width, gap)
             stats["rows"] += gap
         yield from raster.rows()
-        stats["rows"] += raster.height
-        stats["pages"] += 1
-        log.info("page %d: %d x %d dots", index + 1, raster.width, raster.height)
+        _count(stats, index, raster)
 
 
 def _tiny_stream(rows: Iterable[bytes], config: Config) -> Iterator[bytes]:
@@ -71,19 +75,37 @@ def _tiny_stream(rows: Iterable[bytes], config: Config) -> Iterator[bytes]:
     yield device_state_cmd(prefix)
 
 
-def job_stream(rasters: Iterable[Raster], config: Config, stats: dict[str, int]) -> Iterator[bytes]:
-    """Yield the bytes of one job covering all pages.
+def job_stream(
+    rasters: Iterable[Raster],
+    config: Config,
+    stats: dict[str, int],
+    skip_first_form_feed: bool = False,
+) -> Iterator[bytes]:
+    """Yield the bytes of one print job.
 
-    Pages are streamed as a single continuous job so the printer does not
-    reposition between them; ``image.page_gap_dots`` inserts blank rows instead.
+    On die-cut media every page must be its own positioned ESC/POS job,
+    otherwise page 2 starts wherever page 1 finished and lands across the gap.
+    On a continuous roll the pages are streamed as one job instead, with
+    ``image.page_gap_dots`` between them.
     """
-    rows = _all_rows(rasters, config, stats)
-    if config.printer.dialect == "escpos":
-        yield from escpos.job_prologue(config.escpos)
-        yield from escpos.encode_rows(rows, config.printer.width_px, config.escpos)
-        yield from escpos.job_epilogue(config.escpos)
-    else:
-        yield from _tiny_stream(rows, config)
+    width = config.printer.width_px
+    if config.printer.dialect != "escpos":
+        yield from _tiny_stream(_all_rows(rasters, config, stats), config)
+        return
+
+    cfg = config.escpos
+    if not escpos.uses_labels(cfg):
+        yield from escpos.job_prologue(cfg)
+        yield from escpos.encode_rows(_all_rows(rasters, config, stats), width, cfg)
+        yield from escpos.job_epilogue(cfg)
+        return
+
+    for index, raster in enumerate(rasters):
+        position = not (index == 0 and skip_first_form_feed)
+        yield from escpos.job_prologue(cfg, position=position, initialize=index == 0)
+        yield from escpos.encode_rows(raster.rows(), width, cfg)
+        yield from escpos.job_epilogue(cfg)
+        _count(stats, index, raster)
 
 
 def build_raster_job(rows: Iterable[bytes], width: int, config: Config) -> bytes:
@@ -93,10 +115,15 @@ def build_raster_job(rows: Iterable[bytes], width: int, config: Config) -> bytes
     return build_job(rows, width, config.protocol_settings())
 
 
-def print_pages(pages: Iterable[Image.Image], config: Config, link: PrinterLink | None = None) -> JobResult:
-    """Rasterize and send ``pages`` as one job."""
+def print_pages(
+    pages: Iterable[Image.Image],
+    config: Config,
+    link: PrinterLink | None = None,
+    skip_first_form_feed: bool = False,
+) -> JobResult:
+    """Rasterize and send ``pages`` as one print job."""
     stats = {"pages": 0, "rows": 0}
-    stream = job_stream(rasterize(pages, config), config, stats)
+    stream = job_stream(rasterize(pages, config), config, stats, skip_first_form_feed)
     if link is not None:
         sent = link.write_stream(stream)
     else:

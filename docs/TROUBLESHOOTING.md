@@ -104,6 +104,65 @@ device name rather than the port number.
 
 ## Nothing prints
 
+### Printing asks me to save a PDF file
+
+The queue is bound to the **Microsoft Print To PDF** driver. That driver always
+opens its *Save PDF* dialog, whatever port it is bound to, so it can never feed
+the backend. Switch back:
+
+```powershell
+# elevated
+.\scripts\Install-D100Printer.ps1 -DriverName 'Microsoft PWG Raster Class Driver'
+```
+
+It only offers Letter and A4 page sizes, which is fine — set the label geometry
+in the backend instead with `d100 media 100x150`. See
+[USAGE.md](USAGE.md#fixed-size-labels).
+
+### Windows says the document printed, but nothing came out
+
+The RAW port protocol has no way to report status back, so the spooler marks a
+job complete as soon as the bytes are accepted. Anything that goes wrong after
+that - printer switched off, unsupported spool format, Bluetooth dropout - is
+only visible in the backend log:
+
+```powershell
+Get-Content "$env:LOCALAPPDATA\d100-windows\d100.log" -Tail 40 -Wait
+```
+
+`d100 serve` always mirrors its output there, whether it is run interactively or
+as the scheduled task.
+
+### Windows says the document cannot be printed
+
+Check, in this order:
+
+```powershell
+Get-Printer -Name 'D100 Thermal' | Format-List DriverName, PortName, PrinterStatus
+.\scripts\Set-D100PageSize.ps1                      # is the page size supported?
+Test-NetConnection 127.0.0.1 -Port 9100             # is the backend listening?
+Get-WinEvent -LogName Microsoft-Windows-PrintService/Admin -MaxEvents 10
+```
+
+Common causes:
+
+* **`DriverName` is `Microsoft Print To PDF`** - it opens a save dialog instead
+  of printing; see the entry above.
+* **The page size is not one the driver supports.** This happens after switching
+  drivers, because the print ticket keeps the old size. Reset it:
+  `.\scripts\Set-D100PageSize.ps1 -PageSize NorthAmericaLetter`
+* **The backend is not listening**, so the port cannot be opened.
+
+Test the Windows half on its own, without the application:
+
+```powershell
+"hello" | Out-Printer -Name 'D100 Thermal'
+Get-PrintJob -PrinterName 'D100 Thermal'
+```
+
+If the queue empties with no error, Windows is fine and the problem is in the
+application or the backend - check the log file.
+
 ### Jobs pile up in the queue
 
 The backend is not running or not reachable.
@@ -452,5 +511,11 @@ d100 --verbose serve
 ```
 
 Debug logging shows the detected format, page geometry, packet counts and every
-flow-control pause. Combine it with `server.spool_dir` to keep the exact bytes
-Windows produced.
+flow-control pause. The same output is always written to
+`%LOCALAPPDATA%\d100-windows\d100.log`:
+
+```powershell
+Get-Content "$env:LOCALAPPDATA\d100-windows\d100.log" -Tail 40 -Wait
+```
+
+Combine it with `server.spool_dir` to keep the exact bytes Windows produced.

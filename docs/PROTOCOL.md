@@ -37,7 +37,8 @@ print a bitmap.
 ## Job structure
 
 ```
-1B 40                                   ESC @    reset
+1B 40                                   ESC @    reset       (once per job)
+[1D 0C]                                 GS FF    top of form (per page, optional)
 [1B 37 n1 n2 n3]                        ESC 7    heating parameters   (optional)
 [12 23 n]                               DC2 #    print density        (optional)
     ── per band ──
@@ -45,6 +46,28 @@ print a bitmap.
     ──────────────
 1B 64 n                                 ESC d    feed n lines
 ```
+
+On die-cut media each page is sent as its own positioned job, so the top-of-form
+command runs between pages. `ESC @` is deliberately **not** repeated per page:
+some firmware treats it as a re-calibration and ejects a label.
+
+## Label positioning
+
+Die-cut labels need the paper advanced to the next label's leading edge, or each
+job starts where the previous one stopped and drifts across the gap. Which
+command does that is firmware specific, so `escpos.form_feed` selects one:
+
+| Setting | Bytes | Meaning |
+|---|---|---|
+| `none` | — | no positioning; correct for a continuous roll |
+| `ff` | `0C` | feed to the next gap or black mark |
+| `gs_ff` | `1D 0C` | print and feed to the mark |
+| `esc_ff` | `1B 0C` | print and return to standard mode |
+
+`escpos.form_feed_at` decides whether it runs before or after the raster.
+Running it at the start leaves the paper parked at the end of the print instead
+of advancing a whole label. `d100 probe --formfeed` prints one bar per candidate
+so you can see which the printer honours.
 
 ## `GS v 0` — raster bit image
 

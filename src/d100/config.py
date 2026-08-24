@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
-from .escpos import EscPosSettings
+from .escpos import FORM_FEEDS, EscPosSettings
 from .protocol import ProtocolSettings
 
 CONFIG_FILENAME = "config.toml"
@@ -59,7 +59,10 @@ class ImageConfig:
     rotate: int = 0               # 0 | 90 | 180 | 270
     trim_margins: bool = True
     trim_tolerance: int = 250     # pixels lighter than this count as blank
+    fit: str = "width"            # width | contain | cover | fill
     align: str = "center"         # left | center | right
+    valign: str = "top"           # top | center | bottom, used by fit = contain
+    top_offset_dots: int = 0      # shift content down (+) or up (-) on the label
     page_height_px: int = 0       # 0 = follow the document; else pad/crop to this
     max_height_px: int = 20000    # safety limit per page
     page_gap_dots: int = 0        # extra feed inserted between pages of one job
@@ -72,6 +75,12 @@ class ServerConfig:
     max_job_bytes: int = 256 * 1024 * 1024
     idle_timeout_s: float = 60.0
     spool_dir: str = ""           # when set, every received job is saved here
+    log_file: str = ""            # empty = %LOCALAPPDATA%\\d100-windows\\d100.log
+
+
+def default_log_path() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return Path(base) / APP_DIR_NAME / "d100.log"
 
 
 @dataclass
@@ -186,7 +195,17 @@ def _validate(config: Config) -> None:
         raise ValueError("image.dither must be 'floyd', 'threshold' or 'none'")
     if config.image.align not in ("left", "center", "right"):
         raise ValueError("image.align must be 'left', 'center' or 'right'")
+    if config.image.valign not in ("top", "center", "bottom"):
+        raise ValueError("image.valign must be 'top', 'center' or 'bottom'")
+    if config.image.fit not in ("width", "contain", "cover", "fill"):
+        raise ValueError("image.fit must be 'width', 'contain', 'cover' or 'fill'")
+    if config.image.fit != "width" and config.image.page_height_px <= 0:
+        raise ValueError(f"image.fit = '{config.image.fit}' needs image.page_height_px to be set")
     if config.protocol.encoding not in ("rle", "raw"):
         raise ValueError("protocol.encoding must be 'rle' or 'raw'")
     if config.escpos.mode not in ("raster", "bitimage"):
         raise ValueError("escpos.mode must be 'raster' or 'bitimage'")
+    if config.escpos.form_feed not in FORM_FEEDS:
+        raise ValueError("escpos.form_feed must be one of: " + ", ".join(FORM_FEEDS))
+    if config.escpos.form_feed_at not in ("start", "end"):
+        raise ValueError("escpos.form_feed_at must be 'start' or 'end'")

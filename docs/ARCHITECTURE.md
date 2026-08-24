@@ -123,16 +123,18 @@ backend stops until `51 78 AE 01 01 00 00 00 FF` arrives.
 
 ## Choosing a driver
 
-| Driver | Spool format | Extra software | Page sizes | Notes |
+| Driver | Spool format | Extra software | Page sizes | Usable? |
 |---|---|---|---|---|
-| **Microsoft PWG Raster Class Driver** | PWG Raster | none | **Letter and A4 only** | Bitmap in, bitmap out. Best for plain documents. |
-| **Microsoft Print To PDF** | PDF | `pypdfium2` | 34, incl. `NorthAmerica4x6` | **Best for labels** — the only in-box driver with label-sized pages. |
+| **Microsoft PWG Raster Class Driver** | PWG Raster | none | Letter and A4 only | **Yes — use this.** Bitmap in, bitmap out. |
+| Microsoft Print To PDF | PDF | `pypdfium2` | 34, incl. `NorthAmerica4x6` | **No.** Always opens a *Save PDF* dialog, whatever port it is bound to. |
 | Microsoft PS Class Driver | PostScript | Ghostscript | driver dependent | Fallback; larger spool files. |
 | Microsoft PCL6 Class Driver | PCL XL | Ghostscript (GhostPCL) | driver dependent | Least tested. |
 
-None of the in-box class drivers honour custom server forms, so the page size
-has to come from the driver's own list. `scripts\Set-D100PageSize.ps1` lists
-what a queue supports and selects one.
+No in-box class driver both streams to a port *and* offers label-sized pages,
+and none of them honour custom server forms. Label geometry is therefore
+handled in the backend with `image.fit = "contain"` and `image.page_height_px`
+rather than by the Windows page size. `scripts\Set-D100PageSize.ps1` lists what
+a queue supports.
 
 Switch at any time:
 

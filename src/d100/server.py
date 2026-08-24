@@ -26,6 +26,7 @@ from .transport import PrinterUnavailable
 log = logging.getLogger(__name__)
 
 _print_lock = threading.Lock()
+_first_job = True
 
 
 class _Handler(socketserver.BaseRequestHandler):
@@ -82,9 +83,16 @@ class _Handler(socketserver.BaseRequestHandler):
 
 def handle_job(data: bytes, config: Config) -> None:
     """Render one spool blob and send it to the printer."""
+    global _first_job
     pages = pdl.decode(data, target_width=config.printer.width_px, dpi=config.printer.dpi)
     with _print_lock:
-        result = print_pages(pages, config)
+        skip = _first_job and config.escpos.form_feed_skip_first
+        if skip:
+            # The roll is assumed to be sitting at a label edge already, so
+            # searching for the next gap would only eject a blank label.
+            log.info("first job of this session - skipping the top-of-form search")
+        _first_job = False
+        result = print_pages(pages, config, skip_first_form_feed=skip)
     log.info(
         "printed %d page(s), %d dot rows, %d bytes on the wire",
         result.pages,

@@ -249,42 +249,26 @@ Then put the working port in `config.toml`.
 
 ---
 
-## Step 6 — Optional: a label-sized page
+## Step 6 — Optional: label geometry
 
-By default Windows lays every document out for A4 or Letter and the backend
-then scales the page down to the print width, which shrinks everything to about
-half size. For labels, give Windows a page size that matches the roll.
-
-**The in-box PWG Raster class driver only offers Letter and A4.** It cannot do
-label sizes and it ignores custom server forms. Check what your queue offers:
-
-```powershell
-.\scripts\Set-D100PageSize.ps1
-```
-
-If only two sizes are listed, rebind the queue to **Microsoft Print To PDF**,
-which has 34 page sizes built in including `NorthAmerica4x6`
-(101.6 × 152.4 mm — the same 1:1.5 aspect as a 100 × 150 mm label):
-
-```powershell
-# elevated
-.\scripts\Install-D100Printer.ps1 -DriverName 'Microsoft Print To PDF'
-
-# normal PowerShell
-.\scripts\Set-D100PageSize.ps1 -PageSize NorthAmerica4x6
-```
-
-The backend detects PDF automatically, so nothing else changes.
-
-Then work out the matching backend settings:
+By default Windows lays every document out for A4 or Letter. For a fixed label
+size, tell the backend the label geometry and let it fit the content:
 
 ```powershell
 d100 media 100x150
 ```
 
-> **Custom sizes.** `Add-D100PaperSize.ps1` registers a server form, which some
-> third-party drivers pick up. None of the in-box class drivers do, so use one
-> of their built-in sizes instead.
+It prints the settings to paste into `config.toml`, the important ones being
+`page_height_px` (fixes the label pitch) and `fit = "contain"` (scales the page
+into the label without cropping).
+
+> **Do not switch to "Microsoft Print To PDF" for its label page sizes.** It
+> has them, but it always opens a *Save PDF* dialog instead of sending data to
+> the port, so it cannot drive the backend. No in-box driver both streams to a
+> port and offers label-sized pages, and none of them honour custom server
+> forms — which is why the geometry is handled in the backend instead.
+
+See [USAGE.md](USAGE.md#fixed-size-labels) for the details.
 
 Then in **Settings → Printers & scanners → D100 Thermal → Printing
 preferences**, select the new size. Adjust `-HeightMm` to your labels; create

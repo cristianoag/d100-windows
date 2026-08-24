@@ -8,12 +8,14 @@ import dataclasses
 import logging
 import sys
 import time
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from PIL import Image
 
 from . import __version__, pdl
-from .config import Config, default_config_path, load_config
+from .config import Config, default_config_path, default_log_path, load_config
+from .escpos import FORM_FEEDS
 from .identify import DIALECTS, DIALECTS_BY_KEY
 from .job import build_page_job, build_raster_job, print_pages, rasterize
 from .protocol import device_state_cmd, feed_cmd, stop_print_cmd
@@ -31,6 +33,20 @@ def _setup_logging(verbose: bool) -> None:
     )
 
 
+def _add_file_logging(config: Config) -> Path | None:
+    """Mirror the log to a file so failures can be inspected after the fact."""
+    target = Path(config.server.log_file) if config.server.log_file else default_log_path()
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(target, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+    except OSError as exc:
+        log.warning("could not open the log file %s: %s", target, exc)
+        return None
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
+    logging.getLogger().addHandler(handler)
+    return target
+
+
 def _apply_overrides(config: Config, args: argparse.Namespace) -> Config:
     if getattr(args, "port", None):
         config.printer.port = args.port
@@ -44,6 +60,12 @@ def _apply_overrides(config: Config, args: argparse.Namespace) -> Config:
         config.image.rotate = args.rotate
     if getattr(args, "no_trim", False):
         config.image.trim_margins = False
+    if getattr(args, "fit", None):
+        config.image.fit = args.fit
+    if getattr(args, "page_height", None) is not None:
+        config.image.page_height_px = args.page_height
+    if getattr(args, "top_offset", None) is not None:
+        config.image.top_offset_dots = args.top_offset
     if getattr(args, "blackening", None):
         config.protocol = dataclasses.replace(config.protocol, blackening=args.blackening)
     if getattr(args, "energy", None) is not None:
@@ -54,6 +76,10 @@ def _apply_overrides(config: Config, args: argparse.Namespace) -> Config:
         config.protocol = dataclasses.replace(config.protocol, encoding=args.encoding)
     if getattr(args, "escpos_mode", None):
         config.escpos = dataclasses.replace(config.escpos, mode=args.escpos_mode)
+    if getattr(args, "form_feed", None):
+        config.escpos = dataclasses.replace(config.escpos, form_feed=args.form_feed)
+    if getattr(args, "form_feed_at", None):
+        config.escpos = dataclasses.replace(config.escpos, form_feed_at=args.form_feed_at)
     if getattr(args, "density", None) is not None:
         config.escpos = dataclasses.replace(config.escpos, density=args.density)
     if getattr(args, "msb_first", False):
@@ -97,6 +123,7 @@ def cmd_ports(args: argparse.Namespace, config: Config) -> int:
 def cmd_config(args: argparse.Namespace, config: Config) -> int:
     print(f"config source : {config.source}")
     print(f"default path  : {default_config_path()}")
+    print(f"log file      : {config.server.log_file or default_log_path()}")
     for name in ("printer", "image", "escpos", "protocol", "server"):
         section = getattr(config, name)
         active = ""
@@ -111,6 +138,9 @@ def cmd_config(args: argparse.Namespace, config: Config) -> int:
 
 
 def cmd_serve(args: argparse.Namespace, config: Config) -> int:
+    target = _add_file_logging(config)
+    if target:
+        log.info("logging to %s", target)
     serve(config)
     return 0
 
@@ -256,11 +286,21 @@ def cmd_media(args: argparse.Namespace, config: Config) -> int:
 
     dpi = args.dpi or config.printer.dpi
     width_dots = _mm_to_dots(width_mm, dpi, align_to=8)
-    height_dots = _mm_to_dots(height_mm, dpi)
+    exact_height = _mm_to_dots(height_mm, dpi)
+    # The printable area stops short of the die cut, so a page at the full label
+    # height overruns it and the printer feeds onto the next label.
+    margin_mm = max(0.0, args.margin_mm)
+    height_dots = max(1, exact_height - round(margin_mm / 25.4 * dpi))
 
     print(f"{width_mm:g} x {height_mm:g} mm at {dpi} dpi\n")
     print(f"  width  {width_mm:g} mm -> {width_dots} dots  ({width_dots / dpi * 25.4:.1f} mm)")
-    print(f"  height {height_mm:g} mm -> {height_dots} dots  ({height_dots / dpi * 25.4:.1f} mm)")
+    print(f"  height {height_mm:g} mm -> {exact_height} dots  ({exact_height / dpi * 25.4:.1f} mm)")
+    if margin_mm:
+        print(
+            f"         less a {margin_mm:g} mm safety margin -> {height_dots} dots "
+            f"({height_dots / dpi * 25.4:.1f} mm)"
+        )
+    print(f"\n  {dpi / 25.4:.1f} dots per mm")
     if dpi not in (203, 300):
         print(
             f"\n  Warning: {dpi} dpi is unusual. Nearly every ESC/POS head is 203 dpi\n"
@@ -274,6 +314,8 @@ def cmd_media(args: argparse.Namespace, config: Config) -> int:
         f"   .\\scripts\\Add-D100PaperSize.ps1 -FormName 'D100 {width_mm:g}x{height_mm:g}mm' "
         f"-WidthMm {width_mm:g} -HeightMm {height_mm:g}"
     )
+    print("   (optional; no in-box driver honours server forms, and fit = \"contain\"")
+    print("    makes the Windows page size irrelevant anyway)")
 
     print(f"\n2. Put this in {default_config_path()}:\n")
     print("   [printer]")
@@ -281,15 +323,81 @@ def cmd_media(args: argparse.Namespace, config: Config) -> int:
     print(f"   dpi = {dpi}")
     print("\n   [image]")
     print(f"   page_height_px = {height_dots}")
-    print("   trim_margins = false")
-    print("   align = \"left\"")
+    print("   top_offset_dots = 0    # negative pulls content up if it starts too low")
+    print("   fit = \"contain\"        # scale the whole page into the label, never crop")
+    print("   trim_margins = true    # ignore the page size Windows used")
+    print("   align = \"center\"")
+    print("   valign = \"top\"")
     print("\n   [escpos]")
     print("   feed_lines = 0")
 
     print(
-        "\n3. Select the new size in Settings > Printers & scanners > D100 Thermal >\n"
-        "   Printing preferences, and set the application margins to zero."
+        "\n3. Print a ruled frame and measure it against a real label:\n"
+        "\n   d100 calibrate\n"
+        "\n   Frame too tall or the print runs onto the next label -> lower page_height_px.\n"
+        "   Print starts below the label's top edge -> negative top_offset_dots."
     )
+    return 0
+
+
+def cmd_calibrate(args: argparse.Namespace, config: Config) -> int:
+    """Print a ruled frame the exact size of the configured label."""
+    from PIL import ImageDraw
+
+    width = config.printer.width_px
+    dpi = config.printer.dpi
+    height = config.image.page_height_px or args.height or round(150 / 25.4 * dpi)
+
+    def build(number: int) -> Image.Image:
+        image = Image.new("L", (width, height), 255)
+        draw = ImageDraw.Draw(image)
+
+        # Solid bar on the first rows: where the printer actually starts burning.
+        draw.rectangle((0, 0, width - 1, 7), fill=0)
+        draw.rectangle((0, 0, width - 1, height - 1), outline=0, width=2)
+
+        per_10mm = 10 / 25.4 * dpi
+        index = 1
+        while index * per_10mm < height:
+            y = round(index * per_10mm)
+            long_tick = index % 5 == 0
+            draw.line((0, y, 60 if long_tick else 30, y), fill=0, width=2)
+            draw.line((width - (60 if long_tick else 30), y, width - 1, y), fill=0, width=2)
+            if long_tick:
+                draw.text((70, y - 8), f"{index * 10} mm", fill=0)
+            index += 1
+
+        draw.line((0, height - 1, width - 1, height - 1), fill=0, width=3)
+        draw.text((70, 20), f"#{number}  {width} dots @ {dpi} dpi = {width / dpi * 25.4:.1f} mm", fill=0)
+        draw.text((70, 40), f"{height} dots tall = {height / dpi * 25.4:.1f} mm", fill=0)
+        return image
+
+    saved = (config.image.trim_margins, config.image.fit, config.image.page_height_px)
+    config.image.trim_margins = False
+    config.image.fit = "width"
+    config.image.page_height_px = height
+    try:
+        copies = max(1, args.repeat)
+        with PrinterLink(config.printer) as link:
+            for number in range(1, copies + 1):
+                # One job per copy, so the top-of-form command runs between them.
+                result = print_pages([build(number)], config, link=link)
+                print(f"  copy {number}/{copies}: {width} x {height} dots, {result.bytes_sent} bytes")
+                if number < copies:
+                    time.sleep(args.pause)
+    finally:
+        config.image.trim_margins, config.image.fit, config.image.page_height_px = saved
+
+    print("\nMeasure the label and adjust config.toml:\n")
+    print("  Frame wider or narrower than the label   -> printer.width_px")
+    print("  10 mm ticks do not measure 10 mm         -> printer.dpi")
+    print("  Frame runs onto the next label           -> lower image.page_height_px")
+    print("  Solid bar does not start at the very top -> image.top_offset_dots")
+    print(f"                                              ({dpi / 25.4:.1f} dots per mm; "
+          f"negative moves content up)")
+    if args.repeat > 1:
+        print("\n  Frames drifting down the roll            -> escpos.form_feed")
+        print("                                              (d100 probe --formfeed)")
     return 0
 
 
@@ -308,6 +416,12 @@ def cmd_probe(args: argparse.Namespace, config: Config) -> int:
     if args.polarity:
         variant("bit 1 burns", width, invert_bits=False)
         variant("bit 0 burns", width, invert_bits=True)
+    elif args.formfeed:
+        if not escpos_mode:
+            print("--formfeed only applies to the escpos dialect.", file=sys.stderr)
+            return 2
+        for name in FORM_FEEDS:
+            variant(f"form_feed {name}", width, form_feed=name)
     elif args.darkness:
         if escpos_mode:
             for level in range(0, 8, 2):
@@ -353,6 +467,13 @@ def cmd_probe(args: argparse.Namespace, config: Config) -> int:
             link.write(payload)
             time.sleep(args.pause)
 
+    if args.formfeed:
+        print(
+            "\nEach bar should land at the top of its own label. Whichever setting does\n"
+            "that is the one to put in config.toml:\n\n  [escpos]\n  form_feed = \"ff\""
+        )
+        return 0
+
     print(
         "\nNothing printed at all?  Check the paper is not upside down, then run\n"
         "  d100 identify\n"
@@ -384,6 +505,8 @@ def cmd_decode(args: argparse.Namespace, config: Config) -> int:
 def _add_protocol_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dialect", choices=["escpos", "tiny"], help="command language to speak")
     parser.add_argument("--escpos-mode", choices=["raster", "bitimage"], help="ESC/POS graphics command")
+    parser.add_argument("--form-feed", choices=sorted(FORM_FEEDS), help="ESC/POS top-of-form command")
+    parser.add_argument("--form-feed-at", choices=["start", "end"], help="run the top-of-form before or after the job")
     parser.add_argument("--density", type=int, help="ESC/POS print density (DC2 # n)")
     parser.add_argument("--blackening", type=int, choices=range(1, 6), metavar="1-5")
     parser.add_argument("--energy", type=int, help="tiny dialect burn energy, 0-65535")
@@ -424,6 +547,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     probe.add_argument("--widths", type=int, nargs="+", metavar="N", help="widths to try (multiples of 8)")
     probe.add_argument("--polarity", action="store_true", help="test whether the head burns on 1 or on 0")
+    probe.add_argument(
+        "--formfeed", action="store_true",
+        help="test which top-of-form command advances to the next die-cut label",
+    )
     probe.add_argument("--darkness", action="store_true", help="sweep darkness 1-5 instead of width")
     probe.add_argument("--energy-sweep", action="store_true", help="sweep burn energy instead of width")
     probe.add_argument("--rows", type=int, default=48, help="height of each block in dot rows")
@@ -459,13 +586,41 @@ def build_parser() -> argparse.ArgumentParser:
     )
     media.add_argument("size", help="label size in mm, e.g. 100x150")
     media.add_argument("--dpi", type=int, help="head resolution to assume (default: printer.dpi)")
+    media.add_argument(
+        "--margin-mm", type=float, default=2.0,
+        help="how much shorter than the label to make the page (default 2 mm)",
+    )
     media.set_defaults(func=cmd_media)
+
+    calibrate = sub.add_parser(
+        "calibrate",
+        help="print a ruled frame the size of the configured label",
+        description=(
+            "Prints a frame with 10 mm ticks at exactly printer.width_px by "
+            "image.page_height_px, so you can measure it against a real label and "
+            "correct the width, height and top offset."
+        ),
+    )
+    calibrate.add_argument("--height", type=int, metavar="DOTS", help="override the page height")
+    calibrate.add_argument("--width", type=int, help="override the print width")
+    calibrate.add_argument("--top-offset", type=int, metavar="DOTS", help="shift content down (+) or up (-)")
+    calibrate.add_argument(
+        "--repeat", type=int, default=1, metavar="N",
+        help="print N numbered copies to check that the label pitch holds",
+    )
+    calibrate.add_argument("--pause", type=float, default=1.5, help="seconds between copies")
+    calibrate.add_argument("--form-feed", choices=sorted(FORM_FEEDS), help="ESC/POS top-of-form command")
+    calibrate.add_argument("--form-feed-at", choices=["start", "end"], help="run the top-of-form before or after the job")
+    calibrate.set_defaults(func=cmd_calibrate)
     printer = sub.add_parser("print", help="print a PDF, image, text file or spool capture")
     printer.add_argument("file")
     printer.add_argument("--width", type=int, help="printable width in dots")
     printer.add_argument("--dither", choices=["floyd", "threshold", "none"])
     printer.add_argument("--rotate", type=int, choices=[0, 90, 180, 270])
     printer.add_argument("--no-trim", action="store_true", help="keep white margins")
+    printer.add_argument("--fit", choices=["width", "contain", "cover", "fill"], help="how to scale onto the label")
+    printer.add_argument("--page-height", type=int, metavar="DOTS", help="force each page to this many dot rows")
+    printer.add_argument("--top-offset", type=int, metavar="DOTS", help="shift content down (+) or up (-)")
     printer.add_argument("--dry-run", action="store_true", help="build the job but do not send it")
     printer.add_argument("--preview", metavar="DIR", help="write the dithered pages as PNG instead of printing")
     _add_protocol_options(printer)

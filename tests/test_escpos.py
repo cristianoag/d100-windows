@@ -55,6 +55,25 @@ def test_job_has_init_and_feed():
     assert job.endswith(b"\x1b\x64\x04")
 
 
+def test_form_feed_is_appended_last():
+    assert escpos.build_job([bytes(8)], 8, EscPosSettings(feed_lines=0)).endswith(b"\x00")
+    assert escpos.build_job([bytes(8)], 8, EscPosSettings(feed_lines=0, form_feed="ff")).endswith(b"\x0c")
+    assert escpos.build_job([bytes(8)], 8, EscPosSettings(feed_lines=0, form_feed="gs_ff")).endswith(b"\x1d\x0c")
+    assert escpos.build_job([bytes(8)], 8, EscPosSettings(feed_lines=0, form_feed="esc_ff")).endswith(b"\x1b\x0c")
+
+
+def test_form_feed_at_start_runs_before_the_raster():
+    cfg = EscPosSettings(feed_lines=0, form_feed="gs_ff", form_feed_at="start")
+    job = escpos.build_job([bytes(8)], 8, cfg)
+    assert job.startswith(b"\x1b\x40\x1d\x0c")   # init, then position
+    assert not job.endswith(b"\x1d\x0c")         # nothing fed afterwards
+
+
+def test_unknown_form_feed_is_rejected():
+    with pytest.raises(ValueError):
+        escpos.build_job([bytes(8)], 8, EscPosSettings(form_feed="nope"))
+
+
 def test_optional_commands_are_omitted_by_default():
     job = escpos.build_job([bytes(8)], 8, EscPosSettings())
     assert b"\x1b\x37" not in job     # ESC 7 heating
