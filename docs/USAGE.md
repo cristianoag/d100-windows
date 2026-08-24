@@ -9,13 +9,90 @@ Excel, a PDF viewer — anything.
 Two settings matter for good results:
 
 **Paper size.** Register a size that matches your labels once (see
-[INSTALL.md step 6](INSTALL.md#step-6--optional-a-label-sized-paper-size)),
-then select it in *Printing preferences*. Without it Windows lays the document
-out for A4 and the backend scales the whole page down to 109.7 mm.
+[Fixed-size labels](#fixed-size-labels) below), then select it in *Printing
+preferences*. Without it Windows lays the document out for A4 and the backend
+scales the whole page down to the print width.
 
 **Margins.** Set them to zero in the application. The backend trims white
 borders anyway (`image.trim_margins`), but zero margins give a predictable
 result.
+
+## Fixed-size labels
+
+If you always print the same die-cut label, pin the geometry so every label
+comes out identical and stays in register with the next one.
+
+### 1. Give Windows a matching page size
+
+The in-box **PWG Raster class driver only offers Letter and A4**, and it ignores
+custom server forms. Check what your queue offers:
+
+```powershell
+.\scripts\Set-D100PageSize.ps1
+```
+
+For label sizes, rebind the queue to **Microsoft Print To PDF** — it has 34
+sizes built in, including `NorthAmerica4x6` (101.6 × 152.4 mm, the same 1:1.5
+aspect as a 100 × 150 mm label):
+
+```powershell
+.\scripts\Install-D100Printer.ps1 -DriverName 'Microsoft Print To PDF'   # elevated
+.\scripts\Set-D100PageSize.ps1 -PageSize NorthAmerica4x6
+```
+
+Useful sizes that driver offers:
+
+| Page size | Millimetres | Good for |
+|---|---|---|
+| `NorthAmerica4x6` | 101.6 × 152.4 | 100 × 150 shipping labels |
+| `JapanHagakiPostcard` | 100 × 148 | 100 × 150, near exact |
+| `ISOA6` | 105 × 148 | A6 labels |
+| `NorthAmerica5x7` | 127 × 177.8 | larger labels |
+| `CreditCard` | 54 × 86 | small tags |
+
+### 2. Match the backend to it
+
+```powershell
+d100 media 100x150
+```
+
+This converts the size to dots at your configured resolution and prints the
+exact settings to use. For 100 × 150 mm at 203 dpi:
+
+```toml
+[printer]
+width_px = 800          # 100 mm at 203 dpi, rounded to a multiple of 8
+dpi = 203
+
+[image]
+page_height_px = 1199   # every page is padded or cropped to exactly this
+trim_margins = false    # keep the document's own layout
+align = "left"
+
+[escpos]
+feed_lines = 0          # no extra feed, so labels stay in register
+```
+
+`page_height_px` is the key setting: each page is padded with white or cropped
+so the label pitch never drifts, however long the document happens to be.
+
+### If you are stuck with A4 or Letter
+
+Leave `trim_margins = true` and `page_height_px = 0`. The backend crops the
+white border away and scales the remaining content to the full label width, so
+artwork still fills the label — you just lose exact page positioning.
+
+### Checking the resolution
+
+Nearly every ESC/POS head is 203 dpi (8 dots per mm), but confirm it rather
+than assume:
+
+```powershell
+d100 probe --widths 800
+```
+
+Measure the printed block. Exactly 100 mm means 203 dpi is right; wider means
+the real resolution is lower, so reduce `printer.dpi` and re-run `d100 media`.
 
 ## Printing from the command line
 
@@ -45,6 +122,7 @@ d100 print report.pdf --dry-run              # sizes only, sends nothing
 | `d100 print FILE` | Print a PDF, image, text file or spool capture |
 | `d100 selftest` | Print a built-in test pattern (`--solid` for a plain black block) |
 | `d100 identify` | Find out which command language the printer speaks |
+| `d100 media SIZE` | Work out the settings for a label size, e.g. `100x150` |
 | `d100 probe` | Print solid blocks while sweeping width, darkness or energy |
 | `d100 feed DOTS` | Advance (or retract, with a negative value) the paper |
 | `d100 stop` | Abort the job currently printing |
@@ -161,14 +239,17 @@ The backend reads, in increasing order of precedence:
 
 | Setting | Why you would change it |
 |---|---|
+| `printer.dialect` | The command language the printer speaks (`escpos` or `tiny`) |
 | `printer.port` | Pin the COM port instead of autodetecting |
-| `printer.width_px` | Different print head width (must be a multiple of 8) |
+| `printer.width_px` | Different print head or label width (must be a multiple of 8) |
 | `printer.chunk_size` / `chunk_delay_ms` | Slow the stream down if output is corrupted |
+| `image.page_height_px` | Force every page to an exact label height |
 | `image.trim_margins` | Turn off if you need exact page positioning |
 | `image.align` | Where a narrow page sits on a wide roll |
 | `image.page_gap_dots` | Blank rows between the pages of one job |
-| `protocol.text_mode` | Tell the printer it is receiving text |
-| `protocol.encoding` | Force `raw` if RLE output looks wrong |
+| `escpos.mode` | `raster` (`GS v 0`) or `bitimage` (`ESC *`) |
+| `escpos.density` / `heating_time` | Darkness on ESC/POS printers |
+| `escpos.feed_lines` | Extra feed after each job; set to 0 for die-cut labels |
 | `server.spool_dir` | Keep a copy of every job for debugging |
 
 ## Debugging a job

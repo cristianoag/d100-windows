@@ -97,9 +97,14 @@ def cmd_ports(args: argparse.Namespace, config: Config) -> int:
 def cmd_config(args: argparse.Namespace, config: Config) -> int:
     print(f"config source : {config.source}")
     print(f"default path  : {default_config_path()}")
-    for name in ("printer", "image", "protocol", "server"):
+    for name in ("printer", "image", "escpos", "protocol", "server"):
         section = getattr(config, name)
-        print(f"\n[{name}]")
+        active = ""
+        if name == "escpos" and config.printer.dialect != "escpos":
+            active = "   (inactive: printer.dialect is 'tiny')"
+        elif name == "protocol" and config.printer.dialect != "tiny":
+            active = "   (inactive: printer.dialect is 'escpos')"
+        print(f"\n[{name}]{active}")
         for field in dataclasses.fields(section):
             print(f"  {field.name} = {getattr(section, field.name)!r}")
     return 0
@@ -232,6 +237,58 @@ def cmd_identify(args: argparse.Namespace, config: Config) -> int:
         "backend needs the TSPL emitter rather than the tiny one.\n"
         "If a 'tiny-*' step worked, set the matching protocol.encoding / packet_prefix\n"
         "in config.toml."
+    )
+    return 0
+
+
+def _mm_to_dots(mm: float, dpi: int, align_to: int = 1) -> int:
+    dots = mm / 25.4 * dpi
+    return max(align_to, round(dots / align_to) * align_to)
+
+
+def cmd_media(args: argparse.Namespace, config: Config) -> int:
+    """Work out the dot geometry for a label size and print the settings to use."""
+    try:
+        width_mm, height_mm = (float(part) for part in args.size.lower().replace("mm", "").split("x"))
+    except ValueError:
+        print(f"Could not read a size from '{args.size}'. Use e.g. 100x150.", file=sys.stderr)
+        return 2
+
+    dpi = args.dpi or config.printer.dpi
+    width_dots = _mm_to_dots(width_mm, dpi, align_to=8)
+    height_dots = _mm_to_dots(height_mm, dpi)
+
+    print(f"{width_mm:g} x {height_mm:g} mm at {dpi} dpi\n")
+    print(f"  width  {width_mm:g} mm -> {width_dots} dots  ({width_dots / dpi * 25.4:.1f} mm)")
+    print(f"  height {height_mm:g} mm -> {height_dots} dots  ({height_dots / dpi * 25.4:.1f} mm)")
+    if dpi not in (203, 300):
+        print(
+            f"\n  Warning: {dpi} dpi is unusual. Nearly every ESC/POS head is 203 dpi\n"
+            f"  (8 dots/mm). Verify with:  d100 probe --widths {width_dots}\n"
+            "  then measure the printed block. If it is exactly the label width, the\n"
+            "  dpi is right; if it is wider, lower the dpi and try again."
+        )
+
+    print("\n1. Register the paper size with Windows (elevated PowerShell):\n")
+    print(
+        f"   .\\scripts\\Add-D100PaperSize.ps1 -FormName 'D100 {width_mm:g}x{height_mm:g}mm' "
+        f"-WidthMm {width_mm:g} -HeightMm {height_mm:g}"
+    )
+
+    print(f"\n2. Put this in {default_config_path()}:\n")
+    print("   [printer]")
+    print(f"   width_px = {width_dots}")
+    print(f"   dpi = {dpi}")
+    print("\n   [image]")
+    print(f"   page_height_px = {height_dots}")
+    print("   trim_margins = false")
+    print("   align = \"left\"")
+    print("\n   [escpos]")
+    print("   feed_lines = 0")
+
+    print(
+        "\n3. Select the new size in Settings > Printers & scanners > D100 Thermal >\n"
+        "   Printing preferences, and set the application margins to zero."
     )
     return 0
 
@@ -394,6 +451,15 @@ def build_parser() -> argparse.ArgumentParser:
     identify.add_argument("--width", type=int, help="printable width in dots")
     identify.add_argument("--pause", type=float, default=2.0, help="seconds between steps")
     identify.set_defaults(func=cmd_identify)
+
+    media = sub.add_parser(
+        "media",
+        help="work out the settings for a label size, e.g. 100x150",
+        description="Converts a label size in millimetres into dots and prints the settings to use.",
+    )
+    media.add_argument("size", help="label size in mm, e.g. 100x150")
+    media.add_argument("--dpi", type=int, help="head resolution to assume (default: printer.dpi)")
+    media.set_defaults(func=cmd_media)
     printer = sub.add_parser("print", help="print a PDF, image, text file or spool capture")
     printer.add_argument("file")
     printer.add_argument("--width", type=int, help="printable width in dots")

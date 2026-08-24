@@ -178,6 +178,35 @@ Verify what the backend will actually use:
 d100 config
 ```
 
+### Confirm the command language
+
+Printers sold as "D100" come from several manufacturers and do not all speak
+the same language. The default is ESC/POS, which is what most of them use. To
+be sure:
+
+```powershell
+d100 identify
+```
+
+This sends a small labelled test job in each candidate language and most of
+them print their own name, so the paper tells you the answer:
+
+| Printed | Set in `config.toml` |
+|---|---|
+| step 3, a solid bar | `dialect = "escpos"`, `[escpos] mode = "raster"` (default) |
+| step 4, a solid bar | `dialect = "escpos"`, `[escpos] mode = "bitimage"` |
+| step 9 or 10, a solid bar | `dialect = "tiny"` |
+| `5 TSPL`, `6 ZPL`, `7 CPCL`, `8 EPL` | not implemented — see [PROTOCOL.md](PROTOCOL.md#identifying-an-unknown-printer) |
+
+### Confirm the print width
+
+```powershell
+d100 probe
+```
+
+Solid blocks are printed at 96, 192, 384, 576, 832 and 864 dots. Measure the
+widest one that came out full width and set `printer.width_px` to match.
+
 ---
 
 ## Step 5 — Start the backend and test
@@ -193,7 +222,6 @@ d100 serve
 12:04:11 INFO    d100.server: listening for print jobs on 127.0.0.1:9100
 12:04:11 INFO    d100.server: printer port: COM6 @ 115200 baud
 ```
-
 Leave that window open. In a **second** PowerShell window (activate the venv
 again) print the built-in test pattern:
 
@@ -221,17 +249,42 @@ Then put the working port in `config.toml`.
 
 ---
 
-## Step 6 — Optional: a label-sized paper size
+## Step 6 — Optional: a label-sized page
 
 By default Windows lays every document out for A4 or Letter and the backend
-then scales the page down to 864 dots. For labels it is much better to give
-Windows a paper size that matches the roll.
+then scales the page down to the print width, which shrinks everything to about
+half size. For labels, give Windows a page size that matches the roll.
 
-In an **elevated** PowerShell:
+**The in-box PWG Raster class driver only offers Letter and A4.** It cannot do
+label sizes and it ignores custom server forms. Check what your queue offers:
 
 ```powershell
-.\scripts\Add-D100PaperSize.ps1 -FormName 'D100 110x150mm' -WidthMm 109.7 -HeightMm 150
+.\scripts\Set-D100PageSize.ps1
 ```
+
+If only two sizes are listed, rebind the queue to **Microsoft Print To PDF**,
+which has 34 page sizes built in including `NorthAmerica4x6`
+(101.6 × 152.4 mm — the same 1:1.5 aspect as a 100 × 150 mm label):
+
+```powershell
+# elevated
+.\scripts\Install-D100Printer.ps1 -DriverName 'Microsoft Print To PDF'
+
+# normal PowerShell
+.\scripts\Set-D100PageSize.ps1 -PageSize NorthAmerica4x6
+```
+
+The backend detects PDF automatically, so nothing else changes.
+
+Then work out the matching backend settings:
+
+```powershell
+d100 media 100x150
+```
+
+> **Custom sizes.** `Add-D100PaperSize.ps1` registers a server form, which some
+> third-party drivers pick up. None of the in-box class drivers do, so use one
+> of their built-in sizes instead.
 
 Then in **Settings → Printers & scanners → D100 Thermal → Printing
 preferences**, select the new size. Adjust `-HeightMm` to your labels; create
@@ -284,7 +337,8 @@ Then remove the Bluetooth pairing in **Settings → Bluetooth & devices**.
 
 | Check | Command | Expected |
 |---|---|---|
-| Printer paired | `d100 ports` | a Bluetooth COM port is listed |
+| Printer paired | `d100 ports` | a `bluetooth outgoing` port is listed |
+| Command language | `d100 identify` | one of the steps prints |
 | Backend reachable | `Test-NetConnection 127.0.0.1 -Port 9100` | `TcpTestSucceeded : True` |
 | Queue exists | `Get-Printer -Name 'D100 Thermal'` | `PortName : D100_LOCAL` |
 | Port is RAW | `Get-PrinterPort -Name 'D100_LOCAL'` | `PrinterHostAddress : 127.0.0.1` |

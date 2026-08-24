@@ -4,19 +4,25 @@
 # with:  d100 --config path\to\config.toml <command>
 #
 # Every value below is optional; the defaults shown are the built-in ones.
-# Environment variables (D100_PORT, D100_WIDTH_PX, D100_BLACKENING, ...)
-# override the file, and command line options override everything.
+# Environment variables (D100_PORT, D100_WIDTH_PX, D100_DIALECT, ...) override
+# the file, and command line options override everything.
 
 [printer]
 # Outgoing Bluetooth SPP COM port created by Windows when the D100 is paired.
-# "auto" picks the first Bluetooth serial port. Run `d100 ports` to see them.
+# "auto" picks the outgoing port of a device named like a D100.
+# Run `d100 ports` to see them.
 port = "auto"
 baud = 115200
 
-# Printable width in dots and head resolution. 864 dots at 200 dpi = 109.7 mm.
-# Must be a multiple of 8.
+# Which command language the printer speaks. Run `d100 identify` if unsure.
+#   escpos - ESC/POS graphics; what most units sold as "D100" use
+#   tiny   - the 51 78 packet dialect used by some TiMini-compatible printers
+dialect = "escpos"
+
+# Printable width in dots and head resolution. 864 dots at 203 dpi = 108 mm.
+# Must be a multiple of 8. Confirm yours with `d100 probe`.
 width_px = 864
-dpi = 200
+dpi = 203
 
 # The printer has a small receive buffer, so data is written in paced bursts.
 chunk_size = 180
@@ -24,11 +30,12 @@ chunk_delay_ms = 4
 write_timeout_s = 10.0
 
 # RFCOMM takes a moment to settle after the COM port opens. Writing immediately
-# can lose the first bytes of a job, which silently drops the darkness and
-# energy commands and produces blank paper. Raise this if that happens.
+# can lose the first bytes of a job, which silently drops the job preamble and
+# produces blank paper. Raise this if that happens.
 connect_delay_ms = 300
 
 # Honour the printer's 0xAE buffer-full / buffer-drained notifications.
+# Only the "tiny" dialect sends these.
 flow_control = true
 flow_timeout_s = 30.0
 
@@ -50,10 +57,59 @@ trim_tolerance = 250
 # Horizontal placement when the page is narrower than width_px.
 align = "center"
 
+# Force every page to exactly this many dot rows, padding with white or
+# cropping. Use it for die-cut labels so the label pitch never drifts.
+# 0 follows the document. Run `d100 media 100x150` to work out the value.
+page_height_px = 0
+
 # Safety limit and blank rows inserted between the pages of one job.
 max_height_px = 20000
 page_gap_dots = 0
 
+# ---------------------------------------------------------------------------
+# ESC/POS dialect (used when printer.dialect = "escpos")
+# ---------------------------------------------------------------------------
+[escpos]
+# raster   - GS v 0, the modern raster bit image command. Preferred.
+# bitimage - ESC *, the older 24-dot column command. Use if raster does nothing.
+mode = "raster"
+
+# Dot rows per graphics command. Smaller bands are safer on printers with a
+# small buffer; larger bands are slightly faster.
+band_rows = 128
+
+# Send ESC @ (reset) before each job.
+init = true
+
+# DC2 # n print density. -1 leaves the printer's own setting alone.
+# Most Chinese ESC/POS firmware accepts 0-15; higher is darker.
+density = -1
+
+# ESC 7 heating parameters. Only sent when set_heating = true.
+#   heating_dots     (n + 1) * 8 dots heated at once
+#   heating_time     heating pulse width, units of 10 us - raise for darker output
+#   heating_interval cooling gap, units of 10 us - raise to avoid smearing
+set_heating = false
+heating_dots = 7
+heating_time = 80
+heating_interval = 2
+
+# ESC 3 n line spacing. -1 leaves the printer default.
+line_spacing = -1
+
+# ESC d n feed at the end of a job.
+feed_lines = 4
+
+# ESC/POS graphics are MSB first; leave this alone unless output is scrambled.
+lsb_first = false
+
+# Set to true if the print head burns where the bit is 0 instead of 1.
+# Find out with:  d100 probe --polarity
+invert_bits = false
+
+# ---------------------------------------------------------------------------
+# Tiny 51 78 packet dialect (used when printer.dialect = "tiny")
+# ---------------------------------------------------------------------------
 [protocol]
 # Head darkness, 1 (lightest) to 5 (darkest).
 blackening = 3
@@ -83,7 +139,6 @@ lsb_first = true
 invert_bits = false
 
 # Packet prefix, as hex. "5178" is standard; a few units use "125178".
-# Only relevant if `d100 identify` says your printer speaks this dialect at all.
 packet_prefix = "5178"
 
 # Re-send the speed command every N rows to keep the motor paced.

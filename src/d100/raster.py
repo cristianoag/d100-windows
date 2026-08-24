@@ -72,6 +72,17 @@ def _place(page: Image.Image, width: int, align: str) -> Image.Image:
     return canvas
 
 
+def _fit_height(page: Image.Image, height: int) -> Image.Image:
+    """Pad with white or crop so the page is exactly ``height`` dot rows."""
+    if height <= 0 or page.height == height:
+        return page
+    if page.height > height:
+        return page.crop((0, 0, page.width, height))
+    canvas = Image.new("L", (page.width, height), 255)
+    canvas.paste(page, (0, 0))
+    return canvas
+
+
 def _to_bilevel(page: Image.Image, cfg: ImageConfig) -> Image.Image:
     if cfg.dither == "floyd":
         return page.convert("1")  # Pillow uses Floyd-Steinberg by default
@@ -86,6 +97,7 @@ def image_to_raster(image: Image.Image, width: int, cfg: ImageConfig) -> Raster:
         raise ValueError("width must be a multiple of 8")
     page = prepare_page(image, width, cfg)
     page = _place(page, width, cfg.align)
+    page = _fit_height(page, cfg.page_height_px)
     bilevel = _to_bilevel(page, cfg)
     # "1" -> "L" gives 0 (black) or 255 (white); map black to 1.
     pixels = bilevel.convert("L").point(_TO_BITS, "L").tobytes()

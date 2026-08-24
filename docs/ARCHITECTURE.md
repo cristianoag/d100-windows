@@ -38,7 +38,7 @@ Do not write a driver. Compose one out of parts Windows already trusts.
 │      │ RAW / JetDirect to 127.0.0.1:9100                                  │
 │      ▼                                                                    │
 │  d100 backend  (this repo, plain Python)                                  │
-│      │  decode ► scale ► dither ► RLE ► packetise                         │
+│      │  decode ► scale ► dither ► packetise (ESC/POS or 51 78)            │
 │      ▼                                                                    │
 │  Virtual COM port  (created by the Windows Bluetooth stack)               │
 │      │ Bluetooth Classic SPP, 180-byte bursts, 4 ms apart                 │
@@ -101,28 +101,38 @@ Per page:
    barcodes),
 6. produce a byte-per-pixel buffer where `1` means "burn this dot".
 
-### 5. Packetising — `d100/protocol.py`
+### 5. Packetising — `d100/escpos.py` or `d100/protocol.py`
 
-Each raster row becomes one packet. Rows that compress well use the run-length
-opcode `0xBF`; rows that do not fall back to the raw bitmap opcode `0xA2`. The
-job is bracketed by darkness, energy, mode and speed commands and closed with a
-feed and a status query. Full details in [PROTOCOL.md](PROTOCOL.md).
+The backend supports two command languages, selected with `printer.dialect`:
+
+* **ESC/POS** (default) — rows are packed MSB first and emitted as `GS v 0`
+  raster bands, or `ESC *` column bands on older firmware.
+* **Tiny `51 78` packets** — each row becomes one packet, run-length encoded
+  where that helps.
+
+`d100 identify` determines which one a given printer accepts. Full details in
+[PROTOCOL.md](PROTOCOL.md).
 
 ### 6. Sending — `d100/transport.py`
 
-Bytes go out over the virtual COM port in 180-byte bursts with a 4 ms gap. The
-printer's receive buffer is tiny; when it fills it sends
-`51 78 AE 01 01 00 10 70 FF` and the backend stops until
-`51 78 AE 01 01 00 00 00 FF` arrives.
+Bytes go out over the virtual COM port in 180-byte bursts with a 4 ms gap,
+after a 300 ms settle delay following the port opening (RFCOMM drops the first
+bytes otherwise). These printers have a tiny receive buffer; on the `51 78`
+dialect the printer signals `51 78 AE 01 01 00 10 70 FF` when it fills and the
+backend stops until `51 78 AE 01 01 00 00 00 FF` arrives.
 
 ## Choosing a driver
 
-| Driver | Spool format | Extra software | Notes |
-|---|---|---|---|
-| **Microsoft PWG Raster Class Driver** | PWG Raster | none | **Recommended.** Bitmap in, bitmap out. |
-| Microsoft PS Class Driver | PostScript | Ghostscript | Good fallback; larger spool files. |
-| Microsoft PCL6 Class Driver | PCL XL | Ghostscript (GhostPCL) | Least tested. |
-| Microsoft Print To PDF | PDF | `pypdfium2` | Works, but re-rasterizing a PDF is slower. |
+| Driver | Spool format | Extra software | Page sizes | Notes |
+|---|---|---|---|---|
+| **Microsoft PWG Raster Class Driver** | PWG Raster | none | **Letter and A4 only** | Bitmap in, bitmap out. Best for plain documents. |
+| **Microsoft Print To PDF** | PDF | `pypdfium2` | 34, incl. `NorthAmerica4x6` | **Best for labels** — the only in-box driver with label-sized pages. |
+| Microsoft PS Class Driver | PostScript | Ghostscript | driver dependent | Fallback; larger spool files. |
+| Microsoft PCL6 Class Driver | PCL XL | Ghostscript (GhostPCL) | driver dependent | Least tested. |
+
+None of the in-box class drivers honour custom server forms, so the page size
+has to come from the driver's own list. `scripts\Set-D100PageSize.ps1` lists
+what a queue supports and selects one.
 
 Switch at any time:
 
@@ -161,11 +171,13 @@ and `image.page_gap_dots` inserts a configurable blank strip.
 
 | File | Responsibility |
 |---|---|
-| `src/d100/protocol.py` | Packet framing, CRC-8, line encoding, job assembly |
+| `src/d100/escpos.py` | ESC/POS raster and bit image output |
+| `src/d100/protocol.py` | `51 78` packet framing, CRC-8, line encoding |
+| `src/d100/identify.py` | Labelled test jobs for every candidate command language |
 | `src/d100/raster.py` | Grayscale page → 1-bit dot raster |
 | `src/d100/pdl.py` | PWG / PDF / PostScript / image / text decoding |
 | `src/d100/transport.py` | COM port discovery, paced writes, flow control |
-| `src/d100/job.py` | Page pipeline and job streaming |
+| `src/d100/job.py` | Page pipeline and dialect selection |
 | `src/d100/server.py` | RAW port 9100 listener |
 | `src/d100/config.py` | TOML + environment configuration |
 | `src/d100/cli.py` | `d100` command line |

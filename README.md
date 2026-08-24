@@ -7,7 +7,7 @@ application — Word, Edge, Notepad, Excel, anything — and printing to it prod
 output on the D100 over Bluetooth.
 
 ```
-┌──────────────┐   GDI/XPS   ┌───────────────────────┐  PWG Raster  ┌──────────────┐  Tiny protocol  ┌────────┐
+┌──────────────┐   GDI/XPS   ┌───────────────────────┐  PWG Raster  ┌──────────────┐    ESC/POS      ┌────────┐
 │ Any Windows  │ ──────────► │  "D100 Thermal" queue │ ───────────► │ d100 backend │ ──────────────► │  D100  │
 │ application  │             │  in-box class driver  │ TCP 9100     │ (this repo)  │  Bluetooth SPP  │ printer│
 └──────────────┘             └───────────────────────┘  loopback    └──────────────┘   (virtual COM) └────────┘
@@ -47,6 +47,7 @@ pip install -e .
 
 # 4. Start the backend
 d100 ports          # confirm which COM port the printer got
+d100 identify       # confirm which command language it speaks
 d100 serve          # leave this running (or use Install-D100Service.ps1)
 
 # 5. Print
@@ -78,20 +79,24 @@ instead of the recommended PWG Raster one.
 
 | Property | Value |
 |---|---|
-| Print width | 864 dots (109.7 mm at 200 dpi) |
-| Resolution | 200 dpi |
+| Command language | **ESC/POS** (`GS v 0` raster). `51 78` packets also supported |
+| Print width | 864 dots (108 mm at 203 dpi) |
+| Resolution | 203 dpi |
 | Colour | 1-bit black and white |
 | Transport | Bluetooth Classic SPP, 115200 baud, 180-byte bursts |
-| Command dialect | `51 78` prefixed packets ("tiny" family) |
 
 All of these are configurable — see [config.example.toml](config.example.toml).
 
+> **Not sure what your printer speaks?** Run `d100 identify`. It sends a small
+> labelled test job in each candidate language (ESC/POS, TSPL, ZPL, CPCL, EPL,
+> `51 78` packets) and the one that prints tells you the answer.
+
 ## Credits
 
-The wire protocol was derived from
+The `51 78` packet dialect was derived from
 [Dejniel/TiMini-Print](https://github.com/Dejniel/TiMini-Print), a
-cross-platform Python tool for these printers. The packet builder in this repo
-is byte-for-byte verified against it (see `tests/test_protocol.py`).
+cross-platform Python tool for these printers. That packet builder is
+byte-for-byte verified against it (see `tests/test_protocol.py`).
 
 ## Licence
 

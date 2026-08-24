@@ -1,10 +1,17 @@
-# D100 wire protocol
+# Printer protocols
 
-The D100 uses the packet dialect that
-[TiMini-Print](https://github.com/Dejniel/TiMini-Print) calls the **tiny**
-family, over Bluetooth Classic SPP. All values below are verified against that
-implementation; `tests/test_protocol.py` compares this repo's output byte for
-byte with reference captures.
+Printers sold as "D100" are not one product. This backend implements two
+command languages and picks between them with `printer.dialect`:
+
+| Dialect | Setting | Used by |
+|---|---|---|
+| [ESC/POS](#escpos) | `dialect = "escpos"` | most units, including those driven by the Marklife app. **Default.** |
+| [Tiny `51 78` packets](#tiny-51-78-packets) | `dialect = "tiny"` | TiMini-compatible units |
+
+Run `d100 identify` to find out which one your printer accepts; it sends a
+labelled test job in each candidate language.
+
+Both dialects share the same link layer.
 
 ## Link layer
 
@@ -12,11 +19,103 @@ byte with reference captures.
 |---|---|
 | Profile | Bluetooth Classic **SPP** (RFCOMM) |
 | Baud rate | 115200 (the virtual COM port ignores it, but pyserial requires one) |
-| Flow control | Application level, see [Flow control](#flow-control) |
 | Write pacing | 180 bytes, then a 4 ms pause |
+| Settle delay | 300 ms after opening the port, before the first write |
 
-The printer has a very small receive buffer and no link-level backpressure.
-Writing faster than the head can print silently corrupts output.
+These printers have a very small receive buffer and no link-level backpressure.
+Writing faster than the head can print silently corrupts output. Writing
+immediately after the COM port opens can lose the first bytes of the job, which
+is why the settle delay exists.
+
+---
+
+# ESC/POS
+
+The standard point-of-sale command set. Only a small part of it is needed to
+print a bitmap.
+
+## Job structure
+
+```
+1B 40                                   ESC @    reset
+[1B 37 n1 n2 n3]                        ESC 7    heating parameters   (optional)
+[12 23 n]                               DC2 #    print density        (optional)
+    ── per band ──
+1D 76 30 00 xL xH yL yH <data>          GS v 0   raster bit image
+    ──────────────
+1B 64 n                                 ESC d    feed n lines
+```
+
+## `GS v 0` — raster bit image
+
+```
+1D 76 30 m xL xH yL yH d1...dk
+```
+
+| Field | Meaning |
+|---|---|
+| `m` | `0` normal, `1` double width, `2` double height, `3` quadruple |
+| `xL xH` | row width in **bytes**, little endian |
+| `yL yH` | band height in **dot rows**, little endian |
+| `d1..dk` | `x * y` bytes, row major, **MSB first**, a set bit burns a dot |
+
+Note that the width is in bytes but the height is in dots. An 864-dot-wide page
+gives `xL xH = 6C 00`.
+
+The backend splits a page into bands of `escpos.band_rows` dot rows (128 by
+default) and emits one command per band. Bands print as they arrive, so the
+output is continuous.
+
+```
+1D 76 30 00  6C 00  80 00  <13824 bytes>     864 x 128 dots
+```
+
+## `ESC *` — 24-dot column bit image
+
+The older command, kept as a fallback for firmware that does not implement
+`GS v 0`. Select it with `escpos.mode = "bitimage"`.
+
+```
+1B 33 18              ESC 3 24   set line spacing to 24 dots
+1B 2A 21 nL nH d...   ESC * 33   24-dot double density, n dot columns
+0A                    LF         print the band and advance
+...
+1B 32                 ESC 2      restore default line spacing
+```
+
+Data is **column major**: three bytes per dot column, most significant bit at
+the top of the column.
+
+```
+column 0 rows 0,1,2 set  ->  E0 00 00
+```
+
+## Darkness
+
+| Command | Bytes | Notes |
+|---|---|---|
+| Print density | `12 23 n` | `DC2 #`. Widely supported on Chinese firmware; higher `n` is darker |
+| Heating control | `1B 37 n1 n2 n3` | `ESC 7`. `n1` = (dots+1)×8 heated at once, `n2` = pulse width ×10 µs, `n3` = cooling gap ×10 µs |
+
+Neither is sent unless configured, so the printer keeps its own defaults.
+Raise `escpos.heating_time` for darker output; raise `escpos.heating_interval`
+if dense areas smear.
+
+## Feeding
+
+| Command | Bytes |
+|---|---|
+| Feed `n` lines | `1B 64 n` (`ESC d`) |
+| Feed `n` dot rows | `1B 4A n` (`ESC J`) |
+
+---
+
+# Tiny `51 78` packets
+
+The packet dialect that
+[TiMini-Print](https://github.com/Dejniel/TiMini-Print) calls the **tiny**
+family. Enable it with `printer.dialect = "tiny"`. `tests/test_protocol.py`
+compares this repo's output byte for byte with reference captures.
 
 ## Packet framing
 
@@ -29,7 +128,7 @@ Writing faster than the head can print silently corrupts output.
 
 | Field | Size | Description |
 |---|---|---|
-| prefix | 2 | Always `51 78` |
+| prefix | 2 | Usually `51 78`; a few units use `12 51 78` (`packet_prefix`) |
 | cmd | 1 | Opcode, see below |
 | flags | 1 | `0x00` host → printer, `0x01` printer → host |
 | len | 2 | Payload length, **little endian** |
@@ -187,7 +286,10 @@ The same job with an all-white bitmap compresses each row to a single byte:
 
 ## Device profile
 
-Values the reference implementation associates with the `d100` model:
+Values the TiMini-Print reference implementation associates with its `d100`
+model entry. **These describe a different physical printer from the one this
+project was tested against** — kept here because they are the source of the
+tiny dialect defaults.
 
 | Property | Value |
 |---|---|
@@ -201,7 +303,6 @@ Values the reference implementation associates with the `d100` model:
 | Default energy | 5000 (image), 8000 (text) |
 | Default speed | 10 |
 | Post-print feeds | 2 |
-| Supports labels | yes |
 
 ## Notes and caveats
 
@@ -211,7 +312,34 @@ Values the reference implementation associates with the `d100` model:
 * **Darkness is clamped** to 1–5 before `0x30` is added.
 * **Energy 0 suppresses the command** entirely rather than sending a zero.
 * **A `0x11` suffix on `0xA0`/`0xA1`** enables black-mark detection; the
-  backend does not use it because the default D100 media is continuous.
+  backend does not use it because the default media is continuous.
+* **Some units ignore `0xBF`.** If RLE lines do not even move the paper but raw
+  `0xA2` lines do, set `protocol.encoding = "raw"`.
 * Other models in the tiny family use variants (`line_eight`, `esc_star`,
-  `professional`) with different framing. The D100 uses the plain variant
-  documented here.
+  `professional`) with different framing. Only the plain variant documented
+  here is implemented.
+
+---
+
+# Identifying an unknown printer
+
+`d100 identify` sends one small labelled test job per candidate language.
+Most of them print their own name, so the paper gives you the answer directly.
+
+| # | Dialect | Implemented here | What appears |
+|---|---|---|---|
+| 1 | Plain ASCII | — | `1 PLAIN TEXT` |
+| 2 | ESC/POS text | — | `2 ESC/POS TEXT` |
+| 3 | ESC/POS raster (`GS v 0`) | **yes** (`dialect = "escpos"`, `mode = "raster"`) | solid bar |
+| 4 | ESC/POS bit image (`ESC *`) | **yes** (`dialect = "escpos"`, `mode = "bitimage"`) | solid bar |
+| 5 | TSPL / TSPL2 | no | `5 TSPL` |
+| 6 | ZPL II | no | `6 ZPL` |
+| 7 | CPCL | no | `7 CPCL` |
+| 8 | EPL2 | no | `8 EPL` |
+| 9 | `51 78` packets, raw lines | **yes** (`dialect = "tiny"`, `encoding = "raw"`) | solid bar |
+| 10 | `51 78` packets, RLE lines | **yes** (`dialect = "tiny"`, `encoding = "rle"`) | solid bar |
+| 11 | `12 51 78` packets | **yes** (`packet_prefix = "125178"`) | solid bar |
+
+Steps 5–8 are probes only. If one of those is the language your printer speaks,
+the backend needs an emitter for it, which is a code change rather than a
+setting.

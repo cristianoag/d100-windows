@@ -60,6 +60,7 @@ class ImageConfig:
     trim_margins: bool = True
     trim_tolerance: int = 250     # pixels lighter than this count as blank
     align: str = "center"         # left | center | right
+    page_height_px: int = 0       # 0 = follow the document; else pad/crop to this
     max_height_px: int = 20000    # safety limit per page
     page_gap_dots: int = 0        # extra feed inserted between pages of one job
 

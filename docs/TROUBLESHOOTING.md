@@ -388,6 +388,32 @@ it to a multiple of 8.
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 ```
 
+### `Add-D100PaperSize.ps1` cannot open the print server
+
+The script reports the Win32 error for each name it tried. Common causes:
+
+| Error | Meaning | Fix |
+|---|---|---|
+| 1801 | invalid printer name | Update the script; older versions passed `$null`, which PowerShell marshals as an empty string |
+| 5 | access denied | Run PowerShell as administrator |
+| 1722 | RPC server unavailable | `Start-Service Spooler` |
+
+### "Cannot find type [D100.Spooler...]" or "A stale ... type is loaded"
+
+A compiled type cannot be replaced inside a running PowerShell session. If you
+ran an older copy of the script in the same window, close it and open a new
+PowerShell window.
+
+You can always add the form through the GUI instead:
+
+```powershell
+printui.exe /s /t1
+```
+
+Tick **Create a new form**, name it (for example `D100 100x150mm`), set **Units**
+to *Metric*, enter the width and height, then **Save Form**. Select it
+afterwards in *Printing preferences*.
+
 ### "This script must be run from an elevated PowerShell session"
 
 Start PowerShell with **Run as administrator**. Only the printer, paper size
